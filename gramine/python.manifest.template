@@ -1,0 +1,26 @@
+libos.entrypoint = "{{ entrypoint }}"
+loader.entrypoint = {uri = "file:{{ gramine.libos }}", sha256 = "{{ gramine.checksums.entrypoint }}"}
+loader.log_level = "{{ log_level }}"
+loader.insecure__use_cmdline_argv = true
+loader.insecure__use_host_env = true
+
+sgx.file_check_policy = "allow_all_but_log"
+sys.syslog_path = "/talos_syslog/syscalls.log"
+sys.enable_sigterm_injection = true
+sys.stack.size = "8M"
+
+fs.mounts = [
+  { path = "/lib",              uri = "file:{{ gramine.runtimedir() }}" },
+  { path = "{{ arch_libdir }}", uri = "file:{{ arch_libdir }}" },
+  { path = "/usr/{{ arch_libdir }}", uri = "file:/usr/{{ arch_libdir }}" },
+  { path = "/usr/bin",          uri = "file:/usr/bin" },
+  { path = "/usr/lib",          uri = "file:/usr/lib" },
+  { path = "/bin",              uri = "file:/bin" },
+  { path = "/etc",              uri = "file:/etc" },
+  { path = "/tmp",              uri = "file:/tmp" },
+  { path = "/talos_syslog",     uri = "file:syslog" },
+{% for path in python.get_sys_path(entrypoint) %}
+  { path = "{{ path }}", uri = "file:{{ path }}" },
+{% endfor %}
+  { path = "{{ entrypoint }}", uri = "file:{{ entrypoint }}" },
+]
