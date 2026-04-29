@@ -1,6 +1,5 @@
 """
 TALOS Cryptographic Operations
-All operations use OpenSSL-backed primitives via the cryptography library.
 """
 import os
 from cryptography.hazmat.primitives.asymmetric import ec

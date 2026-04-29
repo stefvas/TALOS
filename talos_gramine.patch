@@ -1,0 +1,347 @@
+diff --git a/libos/include/libos_internal.h b/libos/include/libos_internal.h
+index 33ebc11..3226e4f 100644
+--- a/libos/include/libos_internal.h
++++ b/libos/include/libos_internal.h
+@@ -158,6 +158,9 @@ void warn_unsupported_syscall(unsigned long sysno);
+ void trace_mock_syscall(unsigned long sysno);
+ void debug_print_syscall_before(unsigned long sysno, ...);
+ void debug_print_syscall_after(unsigned long sysno, ...);
++void debug_print_syscall_in_log(unsigned long sysno, ...);
++void talos_tracer_record(unsigned long sysno);
++void talos_tracer_exit(void);
+ int get_syscall_number(const char* name, unsigned long* out_sysno);
+ int init_syscalls(void);
+ 
+diff --git a/libos/src/libos_init.c b/libos/src/libos_init.c
+index 9c0d4cc..0624e52 100644
+--- a/libos/src/libos_init.c
++++ b/libos/src/libos_init.c
+@@ -87,6 +87,9 @@ void* migrated_memory_end;
+ 
+ const char* const* migrated_envp __attribute_migratable;
+ 
++/* TALOS tracer: initial envp captured before RUN_INIT for env var lookup */
++const char* const* g_initial_envp = NULL;
++
+ /* `g_library_paths` is populated with LD_LIBRARY_PATH entries once during LibOS initialization and
+  * is used in `load_elf_interp()` to search for ELF program interpreter in specific paths. Once
+  * allocated, its memory is never freed or updated. */
+@@ -394,6 +397,7 @@ noreturn void libos_init(const char* const* argv, const char* const* envp) {
+     }
+ 
+     g_manifest_root = g_pal_public_state->manifest_root;
++    g_initial_envp = envp; /* TALOS: captured for tracer env var lookup */
+ 
+     libos_xstate_init();
+ 
+diff --git a/libos/src/libos_syscalls.c b/libos/src/libos_syscalls.c
+index cf557e9..7b7839f 100644
+--- a/libos/src/libos_syscalls.c
++++ b/libos/src/libos_syscalls.c
+@@ -65,6 +65,7 @@ noreturn void libos_emulate_syscall(PAL_CONTEXT* context) {
+         debug_print_syscall_before(sysnr, ALL_SYSCALL_ARGS(context));
+         ret = syscall_func(ALL_SYSCALL_ARGS(context));
+         debug_print_syscall_after(sysnr, ret, ALL_SYSCALL_ARGS(context));
++        talos_tracer_record(sysnr); /* TALOS: native SC-CFG tracer */
+     }
+ out:
+     pal_context_set_retval(context, ret);
+diff --git a/libos/src/meson.build b/libos/src/meson.build
+index 8a461b2..e9ec2cf 100644
+--- a/libos/src/meson.build
++++ b/libos/src/meson.build
+@@ -106,6 +106,7 @@ libos_sources = files(
+     'sys/libos_time.c',
+     'sys/libos_uname.c',
+     'sys/libos_wait.c',
++    'sys/libos_talos_tracer.c',
+     'sys/libos_wrappers.c',
+     'utils/log.c',
+     'utils/warn.c',
+diff --git a/libos/src/sys/libos_exit.c b/libos/src/sys/libos_exit.c
+index fbaee29..bd79f28 100644
+--- a/libos/src/sys/libos_exit.c
++++ b/libos/src/sys/libos_exit.c
+@@ -14,6 +14,7 @@
+ #include "libos_signal.h"
+ #include "libos_table.h"
+ #include "libos_thread.h"
++#include "libos_internal.h"
+ #include "libos_utils.h"
+ #include "pal.h"
+ 
+@@ -191,6 +192,8 @@ noreturn void process_exit(int error_code, int term_signal) {
+         thread_exit(error_code, term_signal);
+     }
+ 
++    talos_tracer_exit(); /* TALOS: flush SC-CFG data if not yet flushed */
++
+     (void)kill_other_threads();
+ 
+     /* Now quit our thread. Since we are the last one, this will exit the whole LibOS. */
+
+diff --git a/libos/src/sys/libos_talos_tracer.c b/libos/src/sys/libos_talos_tracer.c
+new file mode 100644
+index 0000000..59d938ec0b0370b33ae1af2213b19e77b99faf4d
+--- /dev/null
++++ b/libos/src/sys/libos_talos_tracer.c
++/* SPDX-License-Identifier: LGPL-3.0-or-later */
++/*
++ * libos_talos_tracer.c — Gramine-native SC-CFG tracer for TALOS live migration.
++ *
++ * Records the first TALOS_MAX_SYSCALLS syscall entries (same semantics as
++ * tracer.c, which uses ptrace), then writes JSON to the path given by the
++ * TALOS_SYSLOG_PATH environment variable via a direct PAL file write — no
++ * LibOS VFS, no manifest mounts, no schema changes needed.
++ *
++ * Activated by setting both env vars before launching gramine-direct:
++ *   TALOS_MAX_SYSCALLS=<n>   — number of syscall entries to collect
++ *   TALOS_SYSLOG_PATH=<path> — absolute host path for the JSON output
++ *
++ * Called from libos_syscalls.c after every dispatched syscall.
++ */
++
++#include <stdatomic.h>
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#include "libos_internal.h"   /* log_error, g_process */
++#include "libos_process.h"    /* g_process.pid         */
++#include "pal.h"              /* PalStreamOpen/Write/Close, PalSystemTimeQuery */
++
++/* Maximum syscall number we track for edge bitset (x86-64 has ~450) */
++#define TALOS_MAX_NR   512
++/* Maximum trace depth (matches tracer.c MAX_SYSCALLS) */
++#define TALOS_MAX_SC   8192
++
++/* ------------------------------------------------------------------ */
++/* State                                                                */
++/* ------------------------------------------------------------------ */
++
++/* 0 = uninitialized, 1 = active, 2 = done/disabled, -1 = init in progress */
++static atomic_int g_talos_state = 0;
++
++static long     g_talos_max_sc    = 0;
++static long     g_talos_sc_cnt    = 0;
++static long     g_talos_edge_cnt  = 0;
++static long     g_talos_prev_nr   = -1;
++static uint64_t g_talos_start_us  = 0;
++static char     g_talos_out_path[512] = {0};
++
++/* syscall sequence */
++static long g_talos_syscalls[TALOS_MAX_SC];
++
++/* Edge bitset: one bit per (prev<<9 | curr) pair → 512×512 / 8 = 32 KB */
++static uint64_t g_talos_edge_set[TALOS_MAX_NR * TALOS_MAX_NR / 64];
++
++/* ------------------------------------------------------------------ */
++/* Helpers                                                              */
++/* ------------------------------------------------------------------ */
++
++/* g_initial_envp is set in libos_init.c before any RUN_INIT */
++extern const char* const* g_initial_envp;
++
++static const char* talos_getenv(const char* name) {
++    if (!g_initial_envp)
++        return NULL;
++    size_t len = 0;
++    while (name[len]) len++;
++    for (const char* const* e = g_initial_envp; *e; e++) {
++        size_t i = 0;
++        while ((*e)[i] && i < len && (*e)[i] == name[i]) i++;
++        if (i == len && (*e)[i] == '=')
++            return *e + len + 1;
++    }
++    return NULL;
++}
++
++static long talos_atol(const char* s) {
++    long v = 0;
++    while (*s >= '0' && *s <= '9')
++        v = v * 10 + (*s++ - '0');
++    return v;
++}
++
++/* Returns true if this is a new (prev, curr) edge. */
++static bool talos_edge_add(int prev, int curr) {
++    if ((unsigned)prev >= TALOS_MAX_NR || (unsigned)curr >= TALOS_MAX_NR)
++        return false;
++    int bit      = prev * TALOS_MAX_NR + curr;
++    uint64_t mask = 1ULL << (bit & 63);
++    uint64_t* slot = &g_talos_edge_set[bit >> 6];
++    if (*slot & mask)
++        return false; /* already seen */
++    *slot |= mask;
++    return true;
++}
++
++/* ------------------------------------------------------------------ */
++/* JSON flush → host file via PAL                                       */
++/* ------------------------------------------------------------------ */
++
++static void talos_flush(void) {
++    if (!g_talos_out_path[0])
++        return;
++
++    uint64_t now_us = 0;
++    PalSystemTimeQuery(&now_us);
++    uint64_t elapsed_us = (now_us >= g_talos_start_us) ? (now_us - g_talos_start_us) : 0;
++    uint64_t elapsed_ms_whole = elapsed_us / 1000;
++    uint64_t elapsed_ms_frac  = (elapsed_us % 1000) / 1;  /* tenths of us = 3 decimal places */
++
++    /*
++     * Size upper bound:
++     *   header ~120 chars
++     *   per syscall: up to 7 chars + comma
++     *   per edge: "[NNN,NNN]," = 12 chars
++     *   footer ~10 chars
++     */
++    size_t bufsz = 256
++                 + (size_t)g_talos_sc_cnt * 8
++                 + (size_t)g_talos_edge_cnt * 14
++                 + 32;
++    char* buf = malloc(bufsz);
++    if (!buf) {
++        log_error("TALOS tracer: out of memory for JSON buffer");
++        return;
++    }
++
++    /* snprintf is available in Gramine's LibOS C environment */
++    int off = 0;
++#define TALOS_APPEND(...) \
++    off += snprintf(buf + off, (int)bufsz - off > 0 ? (int)bufsz - off : 0, __VA_ARGS__)
++
++    TALOS_APPEND("{\"elapsed_ms\":%lu.%03lu,\"syscall_count\":%ld,\"edge_count\":%ld,"
++                 "\"pid\":%u,\"syscalls\":[",
++                 elapsed_ms_whole, elapsed_ms_frac, g_talos_sc_cnt, g_talos_edge_cnt,
++                 (unsigned)g_process.pid);
++
++    for (long i = 0; i < g_talos_sc_cnt; i++)
++        TALOS_APPEND("%s%ld", i ? "," : "", g_talos_syscalls[i]);
++
++    TALOS_APPEND("],\"edges\":[");
++
++    bool first = true;
++    for (int prev = 0; prev < TALOS_MAX_NR; prev++) {
++        for (int curr = 0; curr < TALOS_MAX_NR; curr++) {
++            int bit = prev * TALOS_MAX_NR + curr;
++            if (g_talos_edge_set[bit >> 6] & (1ULL << (bit & 63))) {
++                TALOS_APPEND("%s[%d,%d]", first ? "" : ",", prev, curr);
++                first = false;
++            }
++        }
++    }
++    TALOS_APPEND("]}\n");
++#undef TALOS_APPEND
++
++    /* Write directly to host via PAL — bypasses LibOS VFS entirely */
++    /* Heap-allocate uri to avoid stack overflow on Gramine's sigaltstack */
++    size_t uri_len = 6 + sizeof(g_talos_out_path);
++    char* uri = malloc(uri_len);
++    if (!uri) {
++        log_error("TALOS tracer: out of memory for uri");
++        free(buf);
++        return;
++    }
++    snprintf(uri, uri_len, "file:%s", g_talos_out_path);
++
++    PAL_HANDLE hdl = NULL;
++    int ret = PalStreamOpen(uri,
++                            PAL_ACCESS_RDWR,
++                            PAL_SHARE_OWNER_R | PAL_SHARE_OWNER_W,
++                            PAL_CREATE_TRY,
++                            /*options=*/0,
++                            &hdl);
++    if (ret == 0 && hdl) {
++        size_t written = (size_t)off;
++        PalStreamWrite(hdl, 0, &written, buf);
++        PalObjectDestroy(hdl);
++        log_debug("TALOS tracer: wrote %d bytes to '%s'", off, g_talos_out_path);
++    } else {
++        log_error("TALOS tracer: PalStreamOpen('%s') failed: %d", g_talos_out_path, ret);
++    }
++
++    free(uri);
++    free(buf);
++}
++
++/* ------------------------------------------------------------------ */
++/* Public entry point — called from libos_syscalls.c                   */
++/* ------------------------------------------------------------------ */
++
++void talos_tracer_record(unsigned long sysno) {
++    int state = atomic_load_explicit(&g_talos_state, memory_order_acquire);
++
++    if (state == 0) {
++        /* One-time init: try to claim the slot */
++        int expected = 0;
++        if (!atomic_compare_exchange_strong_explicit(&g_talos_state, &expected, -1,
++                                                     memory_order_acq_rel,
++                                                     memory_order_acquire)) {
++            /* Another thread is initializing — skip this syscall entry */
++            return;
++        }
++
++        const char* max_str  = talos_getenv("TALOS_MAX_SYSCALLS");
++        const char* out_path = talos_getenv("TALOS_SYSLOG_PATH");
++
++        if (max_str && out_path && max_str[0] && out_path[0]) {
++            g_talos_max_sc = talos_atol(max_str);
++            /* safe: out_path length bounded by env var; path is null-terminated */
++            size_t plen = 0;
++            while (out_path[plen] && plen < sizeof(g_talos_out_path) - 1) plen++;
++            for (size_t i = 0; i < plen; i++) g_talos_out_path[i] = out_path[i];
++            g_talos_out_path[plen] = '\0';
++
++            PalSystemTimeQuery(&g_talos_start_us);
++            atomic_store_explicit(&g_talos_state, 1, memory_order_release);
++            log_debug("TALOS tracer: active, max_sc=%ld, out='%s'",
++                      g_talos_max_sc, g_talos_out_path);
++        } else {
++            /* Env vars not set — disable permanently */
++            atomic_store_explicit(&g_talos_state, 2, memory_order_release);
++            return;
++        }
++        state = 1;
++    } else if (state != 1) {
++        return; /* disabled or init in progress */
++    }
++
++    /* --- Record this syscall entry --- */
++    long idx = g_talos_sc_cnt;
++
++    if (idx >= g_talos_max_sc || idx >= TALOS_MAX_SC) {
++        /* Limit reached: flush JSON and disable */
++        if (atomic_compare_exchange_strong(&g_talos_state, &state, 2)) {
++            talos_flush();
++        }
++        return;
++    }
++
++    g_talos_syscalls[idx] = (long)sysno;
++    g_talos_sc_cnt = idx + 1;
++
++    if (g_talos_prev_nr >= 0) {
++        if (talos_edge_add((int)g_talos_prev_nr, (int)sysno))
++            g_talos_edge_cnt++;
++    }
++    g_talos_prev_nr = (long)sysno;
++}
++
++/* ------------------------------------------------------------------ */
++/* Exit hook — flushes partial data if process exits before max_sc     */
++/* ------------------------------------------------------------------ */
++
++void talos_tracer_exit(void) {
++    /* CAS: active (1) → done (2). If already done or disabled, nothing to do. */
++    int expected = 1;
++    if (!atomic_compare_exchange_strong_explicit(&g_talos_state, &expected, 2,
++                                                 memory_order_acq_rel,
++                                                 memory_order_acquire)) {
++        return; /* already flushed or not active */
++    }
++    if (g_talos_sc_cnt > 0) {
++        talos_flush();
++    }
++}
