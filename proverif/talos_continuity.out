@@ -1,0 +1,126 @@
+Linear part:
+exp(exp(g,x),y) = exp(exp(g,y),x)
+Completing equations...
+Completed equations:
+exp(exp(g,x),y) = exp(exp(g,y),x)
+Convergent part: No equation.
+Process 0 (that is, the initial process):
+{1}out(net, spk(skSMN));
+{2}out(net, spk(skTMN));
+(
+    {3}!
+    {4}new x: exponent;
+    {5}out(net, (exp(g,x),sign(g2b(exp(g,x)),skSMN)));
+    {6}in(net, (gy: G,sigy: bitstring));
+    {7}if (checksign(sigy,spk(skTMN)) = g2b(gy)) then
+    {8}let k: key = kdf(exp(gy,x)) in
+    {9}new no: nonce;
+    {10}out(net, n2b(no));
+    {11}event SMN_send(state);
+    {12}out(net, (senc(state,k),hmac(state,k)));
+    {13}in(net, puzzle: bitstring);
+    {14}let measRef: bitstring = h((binMeas,goodtrace,graph)) in
+    {15}if (puzzle = hmac((measRef,n2b(no)),Secret)) then
+    {16}event SMN_accept(state)
+) | (
+    {17}!
+    {18}new y: exponent;
+    {19}in(net, (gx: G,sigx: bitstring));
+    {20}if (checksign(sigx,spk(skSMN)) = g2b(gx)) then
+    {21}out(net, (exp(g,y),sign(g2b(exp(g,y)),skTMN)));
+    {22}let k_1: key = kdf(exp(gx,y)) in
+    {23}in(net, nb: bitstring);
+    {24}in(net, (c: bitstring,tag: bitstring));
+    {25}let v: bitstring = sdec(c,k_1) in
+    {26}if (tag = hmac(v,k_1)) then
+    (
+        {27}event TMN_commit(v);
+        {28}out(net, hmac((h((binMeas,goodtrace,graph)),nb),Secret))
+    ) | (
+        {29}event TMN_commit(defaultval);
+        {30}out(net, hmac((h((binMeas,errtrace,graph)),nb),Secret))
+    ) | (
+        {31}event TMN_commit(defaultval);
+        {32}out(net, hmac((h((binMeasMut,goodtrace,graph)),nb),Secret))
+    )
+)
+
+--  Process 1 (that is, process 0, with let moved downwards):
+{1}out(net, spk(skSMN));
+{2}out(net, spk(skTMN));
+(
+    {3}!
+    {4}new x: exponent;
+    {5}out(net, (exp(g,x),sign(g2b(exp(g,x)),skSMN)));
+    {6}in(net, (gy: G,sigy: bitstring));
+    {7}if (checksign(sigy,spk(skTMN)) = g2b(gy)) then
+    {9}new no: nonce;
+    {10}out(net, n2b(no));
+    {11}event SMN_send(state);
+    {8}let k: key = kdf(exp(gy,x)) in
+    {12}out(net, (senc(state,k),hmac(state,k)));
+    {13}in(net, puzzle: bitstring);
+    {14}let measRef: bitstring = h((binMeas,goodtrace,graph)) in
+    {15}if (puzzle = hmac((measRef,n2b(no)),Secret)) then
+    {16}event SMN_accept(state)
+) | (
+    {17}!
+    {18}new y: exponent;
+    {19}in(net, (gx: G,sigx: bitstring));
+    {20}if (checksign(sigx,spk(skSMN)) = g2b(gx)) then
+    {21}out(net, (exp(g,y),sign(g2b(exp(g,y)),skTMN)));
+    {23}in(net, nb: bitstring);
+    {24}in(net, (c: bitstring,tag: bitstring));
+    {22}let k_1: key = kdf(exp(gx,y)) in
+    {25}let v: bitstring = sdec(c,k_1) in
+    {26}if (tag = hmac(v,k_1)) then
+    (
+        {27}event TMN_commit(v);
+        {28}out(net, hmac((h((binMeas,goodtrace,graph)),nb),Secret))
+    ) | (
+        {29}event TMN_commit(defaultval);
+        {30}out(net, hmac((h((binMeas,errtrace,graph)),nb),Secret))
+    ) | (
+        {31}event TMN_commit(defaultval);
+        {32}out(net, hmac((h((binMeasMut,goodtrace,graph)),nb),Secret))
+    )
+)
+
+-- Query event(SMN_accept(s)) ==> event(TMN_commit(s)) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query event(SMN_accept(s)) ==> event(TMN_commit(s))
+goal reachable: b-event(TMN_commit(state[])) -> event(SMN_accept(state[]))
+RESULT event(SMN_accept(s)) ==> event(TMN_commit(s)) is true.
+-- Query inj-event(SMN_accept(s)) ==> inj-event(TMN_commit(s)) in process 1.
+Translating the process into Horn clauses...
+Completing...
+200 rules inserted. Base: 135 rules (43 with conclusion selected). Queue: 4 rules.
+Starting query inj-event(SMN_accept(s)) ==> inj-event(TMN_commit(s))
+goal reachable: b-inj-event(TMN_commit(state[]),@occ27_1) -> inj-event(SMN_accept(state[]),@occ16_1)
+The hypothesis occurs strictly before the conclusion.
+Abbreviations:
+y_1 = y[!1 = @sid]
+no_1 = no[sigy = sign(g2b(exp(g,y_1)),skTMN[]),gy = exp(g,y_1),!1 = @sid_1]
+@occ16_1 = @occ16[puzzle = hmac((h((binMeas[],goodtrace[],graph[])),n2b(no_1)),Secret[]),sigy = sign(g2b(exp(g,y_1)),skTMN[]),gy = exp(g,y_1),!1 = @sid_1]
+y_2 = y[!1 = @sid_2]
+x_1 = x[!1 = @sid_3]
+@occ27_1 = @occ27[tag = hmac(state[],kdf(exp(exp(g,y_2),x_1))),c = senc(state[],kdf(exp(exp(g,y_2),x_1))),nb = n2b(no_1),sigx = sign(g2b(exp(g,x_1)),skSMN[]),gx = exp(g,x_1),!1 = @sid_2]
+RESULT inj-event(SMN_accept(s)) ==> inj-event(TMN_commit(s)) is true.
+-- Query not attacker(state[]) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query not attacker(state[])
+RESULT not attacker(state[]) is true.
+
+--------------------------------------------------------------
+Verification summary:
+
+Query event(SMN_accept(s)) ==> event(TMN_commit(s)) is true.
+
+Query inj-event(SMN_accept(s)) ==> inj-event(TMN_commit(s)) is true.
+
+Query not attacker(state[]) is true.
+
+--------------------------------------------------------------
+

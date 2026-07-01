@@ -1,0 +1,303 @@
+Linear part:
+exp(exp(g,x),y) = exp(exp(g,y),x)
+Completing equations...
+Completed equations:
+exp(exp(g,x),y) = exp(exp(g,y),x)
+Convergent part: No equation.
+Process 0 (that is, the initial process):
+{1}out(net, spk(skSMN));
+{2}out(net, spk(skTMN));
+(
+    {3}!
+    {4}new x: exponent;
+    {5}out(net, (exp(g,x),sign(g2b(exp(g,x)),skSMN)));
+    {6}in(net, (gy: G,sigy: bitstring));
+    {7}if (checksign(sigy,spk(skTMN)) = g2b(gy)) then
+    {8}let k: key = kdf(exp(gy,x)) in
+    {9}new no: nonce;
+    {10}out(net, n2b(no));
+    {11}event SMN_send(state);
+    {12}out(net, (senc(state,k),hmac(state,k)));
+    {13}in(net, puzzle: bitstring);
+    {14}let measRef: bitstring = h((goodtrace,graph)) in
+    {15}if (puzzle = hmac((measRef,n2b(no)),Secret)) then
+    {16}event SMN_accept(state)
+) | (
+    {17}!
+    {18}new y: exponent;
+    {19}in(net, (gx: G,sigx: bitstring));
+    {20}if (checksign(sigx,spk(skSMN)) = g2b(gx)) then
+    {21}out(net, (exp(g,y),sign(g2b(exp(g,y)),skTMN)));
+    {22}let k_1: key = kdf(exp(gx,y)) in
+    {23}in(net, nb: bitstring);
+    {24}in(net, (c: bitstring,tag: bitstring));
+    {25}let v: bitstring = sdec(c,k_1) in
+    {26}if (tag = hmac(v,k_1)) then
+    (
+        {27}event TMN_commit(v);
+        {28}out(net, hmac((h((goodtrace,graph)),nb),Secret))
+    ) | (
+        {29}event TMN_commit(defaultval);
+        {30}out(net, hmac((h((goodtrace,graph)),nb),Secret))
+    )
+)
+
+--  Process 1 (that is, process 0, with let moved downwards):
+{1}out(net, spk(skSMN));
+{2}out(net, spk(skTMN));
+(
+    {3}!
+    {4}new x: exponent;
+    {5}out(net, (exp(g,x),sign(g2b(exp(g,x)),skSMN)));
+    {6}in(net, (gy: G,sigy: bitstring));
+    {7}if (checksign(sigy,spk(skTMN)) = g2b(gy)) then
+    {9}new no: nonce;
+    {10}out(net, n2b(no));
+    {11}event SMN_send(state);
+    {8}let k: key = kdf(exp(gy,x)) in
+    {12}out(net, (senc(state,k),hmac(state,k)));
+    {13}in(net, puzzle: bitstring);
+    {14}let measRef: bitstring = h((goodtrace,graph)) in
+    {15}if (puzzle = hmac((measRef,n2b(no)),Secret)) then
+    {16}event SMN_accept(state)
+) | (
+    {17}!
+    {18}new y: exponent;
+    {19}in(net, (gx: G,sigx: bitstring));
+    {20}if (checksign(sigx,spk(skSMN)) = g2b(gx)) then
+    {21}out(net, (exp(g,y),sign(g2b(exp(g,y)),skTMN)));
+    {23}in(net, nb: bitstring);
+    {24}in(net, (c: bitstring,tag: bitstring));
+    {22}let k_1: key = kdf(exp(gx,y)) in
+    {25}let v: bitstring = sdec(c,k_1) in
+    {26}if (tag = hmac(v,k_1)) then
+    (
+        {27}event TMN_commit(v);
+        {28}out(net, hmac((h((goodtrace,graph)),nb),Secret))
+    ) | (
+        {29}event TMN_commit(defaultval);
+        {30}out(net, hmac((h((goodtrace,graph)),nb),Secret))
+    )
+)
+
+-- Query event(SMN_accept(s)) ==> event(TMN_commit(s)) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query event(SMN_accept(s)) ==> event(TMN_commit(s))
+goal reachable: b-event(TMN_commit(defaultval[])) -> event(SMN_accept(state[]))
+
+Derivation:
+Abbreviations:
+y_1 = y[!1 = @sid]
+no_1 = no[sigy = sign(g2b(exp(g,y_1)),skTMN[]),gy = exp(g,y_1),!1 = @sid_1]
+x_1 = x[!1 = @sid_2]
+y_2 = y[!1 = @sid_3]
+x_2 = x[!1 = @sid_4]
+x_3 = x[!1 = @sid_5]
+
+1. The message (exp(g,x_3),sign(g2b(exp(g,x_3)),skSMN[])) may be sent to the attacker at output {5}.
+attacker((exp(g,x_3),sign(g2b(exp(g,x_3)),skSMN[]))).
+
+2. By 1, the attacker may know (exp(g,x_3),sign(g2b(exp(g,x_3)),skSMN[])).
+Using the function 2-proj-2-tuple the attacker may obtain sign(g2b(exp(g,x_3)),skSMN[]).
+attacker(sign(g2b(exp(g,x_3)),skSMN[])).
+
+3. By 1, the attacker may know (exp(g,x_3),sign(g2b(exp(g,x_3)),skSMN[])).
+Using the function 1-proj-2-tuple the attacker may obtain exp(g,x_3).
+attacker(exp(g,x_3)).
+
+4. By 3, the attacker may know exp(g,x_3).
+By 2, the attacker may know sign(g2b(exp(g,x_3)),skSMN[]).
+Using the function 2-tuple the attacker may obtain (exp(g,x_3),sign(g2b(exp(g,x_3)),skSMN[])).
+attacker((exp(g,x_3),sign(g2b(exp(g,x_3)),skSMN[]))).
+
+5. The message (exp(g,x_3),sign(g2b(exp(g,x_3)),skSMN[])) that the attacker may have by 4 may be received at input {19}.
+So the message (exp(g,y_1),sign(g2b(exp(g,y_1)),skTMN[])) may be sent to the attacker at output {21}.
+attacker((exp(g,y_1),sign(g2b(exp(g,y_1)),skTMN[]))).
+
+6. By 5, the attacker may know (exp(g,y_1),sign(g2b(exp(g,y_1)),skTMN[])).
+Using the function 2-proj-2-tuple the attacker may obtain sign(g2b(exp(g,y_1)),skTMN[]).
+attacker(sign(g2b(exp(g,y_1)),skTMN[])).
+
+7. By 5, the attacker may know (exp(g,y_1),sign(g2b(exp(g,y_1)),skTMN[])).
+Using the function 1-proj-2-tuple the attacker may obtain exp(g,y_1).
+attacker(exp(g,y_1)).
+
+8. By 7, the attacker may know exp(g,y_1).
+By 6, the attacker may know sign(g2b(exp(g,y_1)),skTMN[]).
+Using the function 2-tuple the attacker may obtain (exp(g,y_1),sign(g2b(exp(g,y_1)),skTMN[])).
+attacker((exp(g,y_1),sign(g2b(exp(g,y_1)),skTMN[]))).
+
+9. The message (exp(g,x_1),sign(g2b(exp(g,x_1)),skSMN[])) may be sent to the attacker at output {5}.
+attacker((exp(g,x_1),sign(g2b(exp(g,x_1)),skSMN[]))).
+
+10. By 9, the attacker may know (exp(g,x_1),sign(g2b(exp(g,x_1)),skSMN[])).
+Using the function 2-proj-2-tuple the attacker may obtain sign(g2b(exp(g,x_1)),skSMN[]).
+attacker(sign(g2b(exp(g,x_1)),skSMN[])).
+
+11. By 9, the attacker may know (exp(g,x_1),sign(g2b(exp(g,x_1)),skSMN[])).
+Using the function 1-proj-2-tuple the attacker may obtain exp(g,x_1).
+attacker(exp(g,x_1)).
+
+12. By 11, the attacker may know exp(g,x_1).
+By 10, the attacker may know sign(g2b(exp(g,x_1)),skSMN[]).
+Using the function 2-tuple the attacker may obtain (exp(g,x_1),sign(g2b(exp(g,x_1)),skSMN[])).
+attacker((exp(g,x_1),sign(g2b(exp(g,x_1)),skSMN[]))).
+
+13. The message (exp(g,y_1),sign(g2b(exp(g,y_1)),skTMN[])) that the attacker may have by 8 may be received at input {6}.
+So the message n2b(no_1) may be sent to the attacker at output {10}.
+attacker(n2b(no_1)).
+
+14. By 13, the attacker may know n2b(no_1).
+Using the function 1-proj-n2b the attacker may obtain no_1.
+attacker(no_1).
+
+15. By 14, the attacker may know no_1.
+Using the function n2b the attacker may obtain n2b(no_1).
+attacker(n2b(no_1)).
+
+16. The message (exp(g,x_2),sign(g2b(exp(g,x_2)),skSMN[])) may be sent to the attacker at output {5}.
+attacker((exp(g,x_2),sign(g2b(exp(g,x_2)),skSMN[]))).
+
+17. By 16, the attacker may know (exp(g,x_2),sign(g2b(exp(g,x_2)),skSMN[])).
+Using the function 2-proj-2-tuple the attacker may obtain sign(g2b(exp(g,x_2)),skSMN[]).
+attacker(sign(g2b(exp(g,x_2)),skSMN[])).
+
+18. By 16, the attacker may know (exp(g,x_2),sign(g2b(exp(g,x_2)),skSMN[])).
+Using the function 1-proj-2-tuple the attacker may obtain exp(g,x_2).
+attacker(exp(g,x_2)).
+
+19. By 18, the attacker may know exp(g,x_2).
+By 17, the attacker may know sign(g2b(exp(g,x_2)),skSMN[]).
+Using the function 2-tuple the attacker may obtain (exp(g,x_2),sign(g2b(exp(g,x_2)),skSMN[])).
+attacker((exp(g,x_2),sign(g2b(exp(g,x_2)),skSMN[]))).
+
+20. The message (exp(g,x_2),sign(g2b(exp(g,x_2)),skSMN[])) that the attacker may have by 19 may be received at input {19}.
+So the message (exp(g,y_2),sign(g2b(exp(g,y_2)),skTMN[])) may be sent to the attacker at output {21}.
+attacker((exp(g,y_2),sign(g2b(exp(g,y_2)),skTMN[]))).
+
+21. By 20, the attacker may know (exp(g,y_2),sign(g2b(exp(g,y_2)),skTMN[])).
+Using the function 2-proj-2-tuple the attacker may obtain sign(g2b(exp(g,y_2)),skTMN[]).
+attacker(sign(g2b(exp(g,y_2)),skTMN[])).
+
+22. By 20, the attacker may know (exp(g,y_2),sign(g2b(exp(g,y_2)),skTMN[])).
+Using the function 1-proj-2-tuple the attacker may obtain exp(g,y_2).
+attacker(exp(g,y_2)).
+
+23. By 22, the attacker may know exp(g,y_2).
+By 21, the attacker may know sign(g2b(exp(g,y_2)),skTMN[]).
+Using the function 2-tuple the attacker may obtain (exp(g,y_2),sign(g2b(exp(g,y_2)),skTMN[])).
+attacker((exp(g,y_2),sign(g2b(exp(g,y_2)),skTMN[]))).
+
+24. The message (exp(g,y_2),sign(g2b(exp(g,y_2)),skTMN[])) that the attacker may have by 23 may be received at input {6}.
+So the message (senc(state[],kdf(exp(exp(g,x_1),y_2))),hmac(state[],kdf(exp(exp(g,x_1),y_2)))) may be sent to the attacker at output {12}.
+attacker((senc(state[],kdf(exp(exp(g,x_1),y_2))),hmac(state[],kdf(exp(exp(g,x_1),y_2))))).
+
+25. By 24, the attacker may know (senc(state[],kdf(exp(exp(g,x_1),y_2))),hmac(state[],kdf(exp(exp(g,x_1),y_2)))).
+Using the function 2-proj-2-tuple the attacker may obtain hmac(state[],kdf(exp(exp(g,x_1),y_2))).
+attacker(hmac(state[],kdf(exp(exp(g,x_1),y_2)))).
+
+26. By 24, the attacker may know (senc(state[],kdf(exp(exp(g,x_1),y_2))),hmac(state[],kdf(exp(exp(g,x_1),y_2)))).
+Using the function 1-proj-2-tuple the attacker may obtain senc(state[],kdf(exp(exp(g,x_1),y_2))).
+attacker(senc(state[],kdf(exp(exp(g,x_1),y_2)))).
+
+27. By 26, the attacker may know senc(state[],kdf(exp(exp(g,x_1),y_2))).
+By 25, the attacker may know hmac(state[],kdf(exp(exp(g,x_1),y_2))).
+Using the function 2-tuple the attacker may obtain (senc(state[],kdf(exp(exp(g,x_1),y_2))),hmac(state[],kdf(exp(exp(g,x_1),y_2)))).
+attacker((senc(state[],kdf(exp(exp(g,x_1),y_2))),hmac(state[],kdf(exp(exp(g,x_1),y_2))))).
+
+28. The message (exp(g,x_1),sign(g2b(exp(g,x_1)),skSMN[])) that the attacker may have by 12 may be received at input {19}.
+The message n2b(no_1) that the attacker may have by 15 may be received at input {23}.
+The message (senc(state[],kdf(exp(exp(g,x_1),y_2))),hmac(state[],kdf(exp(exp(g,x_1),y_2)))) that the attacker may have by 27 may be received at input {24}.
+The event TMN_commit(defaultval[]) may be executed at {29}.
+So the message hmac((h((goodtrace[],graph[])),n2b(no_1)),Secret[]) may be sent to the attacker at output {30}.
+attacker(hmac((h((goodtrace[],graph[])),n2b(no_1)),Secret[])).
+
+29. The message (exp(g,y_1),sign(g2b(exp(g,y_1)),skTMN[])) that the attacker may have by 8 may be received at input {6}.
+The message hmac((h((goodtrace[],graph[])),n2b(no_1)),Secret[]) that the attacker may have by 28 may be received at input {13}.
+So event SMN_accept(state[]) may be executed at {16}.
+event(SMN_accept(state[])).
+
+30. By 29, event(SMN_accept(state[])).
+The goal is reached, represented in the following fact:
+event(SMN_accept(state[])).
+
+
+Unified @sid_4 with @sid_2
+The clause after UnifyDerivationPrecise is
+b-event(TMN_commit(defaultval[])) -> event(SMN_accept(state[]))
+This clause still contradicts the query.
+A more detailed output of the traces is available with
+  set traceDisplay = long.
+
+out(net, ~M) with ~M = spk(skSMN) at {1}
+
+out(net, ~M_1) with ~M_1 = spk(skTMN) at {2}
+
+new y: exponent creating y_3 at {18} in copy a
+
+new y: exponent creating y_4 at {18} in copy a_1
+
+new x: exponent creating x_4 at {4} in copy a_2
+
+out(net, (~M_2,~M_3)) with ~M_2 = exp(g,x_4), ~M_3 = sign(g2b(exp(g,x_4)),skSMN) at {5} in copy a_2
+
+new x: exponent creating x_5 at {4} in copy a_3
+
+out(net, (~M_4,~M_5)) with ~M_4 = exp(g,x_5), ~M_5 = sign(g2b(exp(g,x_5)),skSMN) at {5} in copy a_3
+
+new x: exponent creating x_6 at {4} in copy a_4
+
+out(net, (~M_6,~M_7)) with ~M_6 = exp(g,x_6), ~M_7 = sign(g2b(exp(g,x_6)),skSMN) at {5} in copy a_4
+
+in(net, (~M_6,~M_7)) with ~M_6 = exp(g,x_6), ~M_7 = sign(g2b(exp(g,x_6)),skSMN) at {19} in copy a_1
+
+out(net, (~M_8,~M_9)) with ~M_8 = exp(g,y_4), ~M_9 = sign(g2b(exp(g,y_4)),skTMN) at {21} in copy a_1
+
+in(net, (~M_8,~M_9)) with ~M_8 = exp(g,y_4), ~M_9 = sign(g2b(exp(g,y_4)),skTMN) at {6} in copy a_4
+
+new no: nonce creating no_2 at {9} in copy a_4
+
+out(net, n2b(~M_10)) with ~M_10 = no_2 at {10} in copy a_4
+
+event SMN_send(state) at {11} in copy a_4
+
+out(net, (~M_11,~M_12)) with ~M_11 = senc(state,kdf(exp(exp(g,y_4),x_6))), ~M_12 = hmac(state,kdf(exp(exp(g,y_4),x_6))) at {12} in copy a_4
+
+in(net, (~M_4,~M_5)) with ~M_4 = exp(g,x_5), ~M_5 = sign(g2b(exp(g,x_5)),skSMN) at {19} in copy a
+
+out(net, (~M_13,~M_14)) with ~M_13 = exp(g,y_3), ~M_14 = sign(g2b(exp(g,y_3)),skTMN) at {21} in copy a
+
+in(net, (~M_13,~M_14)) with ~M_13 = exp(g,y_3), ~M_14 = sign(g2b(exp(g,y_3)),skTMN) at {6} in copy a_2
+
+new no: nonce creating no_3 at {9} in copy a_2
+
+out(net, n2b(~M_15)) with ~M_15 = no_3 at {10} in copy a_2
+
+event SMN_send(state) at {11} in copy a_2
+
+out(net, (~M_16,~M_17)) with ~M_16 = senc(state,kdf(exp(exp(g,y_3),x_4))), ~M_17 = hmac(state,kdf(exp(exp(g,y_3),x_4))) at {12} in copy a_2
+
+in(net, n2b(~M_15)) with ~M_15 = no_3 at {23} in copy a_1
+
+in(net, (~M_11,~M_12)) with ~M_11 = senc(state,kdf(exp(exp(g,x_6),y_4))), ~M_12 = hmac(state,kdf(exp(exp(g,x_6),y_4))) at {24} in copy a_1
+
+event TMN_commit(defaultval) at {29} in copy a_1
+
+out(net, ~M_18) with ~M_18 = hmac((h((goodtrace,graph)),n2b(no_3)),Secret) at {30} in copy a_1
+
+in(net, ~M_18) with ~M_18 = hmac((h((goodtrace,graph)),n2b(no_3)),Secret) at {13} in copy a_2
+
+event SMN_accept(state) at {16} in copy a_2 (goal)
+
+The event SMN_accept(state) is executed at {16} in copy a_2.
+A trace has been found.
+RESULT event(SMN_accept(s)) ==> event(TMN_commit(s)) is false.
+
+--------------------------------------------------------------
+Verification summary:
+
+Query event(SMN_accept(s)) ==> event(TMN_commit(s)) is false.
+
+--------------------------------------------------------------
+

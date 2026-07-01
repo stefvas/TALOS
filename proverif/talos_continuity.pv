@@ -1,0 +1,196 @@
+(* ===================================================================== *)
+(*  TALOS: Mechanized verification of State Continuity + DATA-FLOW          *)
+(*  INTEGRITY.  ProVerif model (applied pi-calculus).                      *)
+(*                                                                         *)
+(* ===================================================================== *)
+
+(* --------------------------------------------------------------------- *)
+(*  Channels                                                              *)
+(* --------------------------------------------------------------------- *)
+(* The whole network and OS-mediated I/O boundary is the public channel,  *)
+(* i.e. fully under adversary (untrusted host OS) control.                *)
+free net: channel.
+
+(* --------------------------------------------------------------------- *)
+(*  Types                                                                 *)
+(* --------------------------------------------------------------------- *)
+type key.
+type nonce.
+type G.
+type exponent.
+
+(* --------------------------------------------------------------------- *)
+(*  Cryptographic primitives (idealised: perfect crypto)                  *)
+(* --------------------------------------------------------------------- *)
+fun h(bitstring): bitstring.                       (* SHA-256                       *)
+fun hmac(bitstring, key): bitstring.               (* HMAC-SHA256                   *)
+fun senc(bitstring, key): bitstring.               (* AES-GCM (authenticated enc)   *)
+reduc forall m: bitstring, k: key; sdec(senc(m,k),k) = m.
+
+(* Diffie-Hellman for the SMN<->TMN session key (ECDH + KDF) *)
+const g: G [data].
+fun exp(G, exponent): G.
+equation forall x: exponent, y: exponent; exp(exp(g,x),y) = exp(exp(g,y),x).
+fun kdf(G): key.
+
+(* Digital signatures: model the Orchestrator-certified node key pairs that *)
+(* authenticate the migration challenge / ECDH ephemerals at enrolment.     *)
+type sskey.
+type spkey.
+fun spk(sskey): spkey.
+fun sign(bitstring, sskey): bitstring.
+reduc forall m: bitstring, sk: sskey; checksign(sign(m,sk), spk(sk)) = m.
+
+(* injective type casts -> bitstring *)
+fun n2b(nonce): bitstring [data].
+fun g2b(G): bitstring [data].
+
+(* --------------------------------------------------------------------- *)
+(*  Public / private constants                                           *)
+(* --------------------------------------------------------------------- *)
+(* The immutable reference SC-CFG context (control-flow), public.         *)
+free graph: bitstring.
+
+(* Introspection-derived measurement of the AUTHENTIC child binary.       *)
+(* Public (the honest binary's identity is not a secret), but bound into  *)
+(* the PoX puzzle so a mutated binary cannot be substituted undetected.   *)
+free binMeas: bitstring.
+(* Measurement of a MUTATED binary (state-skipping variant, branch (c)).  *)
+(* Distinct free constant => binMeasMut <> binMeas.                        *)
+free binMeasMut: bitstring.
+
+(* The VALID reinitialisation syscall trace (e.g. open.read.close).       *)
+(* By the coupling above, the authentic binary emits this trace ONLY when *)
+(* the sealed state is genuinely decrypted and loaded into memory.        *)
+free goodtrace: bitstring.
+(* The DIVERGENT error-handling trace produced when the host starves I/O  *)
+(* (the state-skipping path). Distinct free constant => errtrace <> good. *)
+free errtrace: bitstring.
+
+(* Shared attestation secret of the two Migration Services, provisioned   *)
+(* once at the Enrolment Phase. Never exposed to the untrusted host OS.    *)
+free Secret: key [private].
+
+(* Long-term certified signing keys of the two Migration Services.         *)
+free skSMN: sskey [private].
+free skTMN: sskey [private].
+
+(* The migrated volatile state (the asset). *)
+free state: bitstring [private].
+
+(* The adversary-chosen default the State-Skipping binary commits instead. *)
+free defaultval: bitstring.
+
+(* --------------------------------------------------------------------- *)
+(*  Events                                                                *)
+(* --------------------------------------------------------------------- *)
+event SMN_send(bitstring).     (* SMN sealed + externalised the state          *)
+event TMN_commit(bitstring).   (* data the TMN child INSTALLED into operational *)
+                               (* memory and that introspection observes        *)
+event SMN_accept(bitstring).   (* SMN verified PoX => decommits original copy    *)
+
+(* --------------------------------------------------------------------- *)
+(*  Security queries                                                      *)
+(* --------------------------------------------------------------------- *)
+
+(* (Q1) DATA-FLOW INTEGRITY (agreement):                                  *)
+(* the SMN accepts/terminates for state s only if the data the target     *)
+(* actually COMMITTED to memory equals s. A matching syscall trace with    *)
+(* mismatched committed data must NOT be accepted.                         *)
+query s: bitstring; event(SMN_accept(s)) ==> event(TMN_commit(s)).
+
+(* (Q2) DATA-FLOW INTEGRITY with FRESHNESS (injective agreement):         *)
+(* rules out replay / cloning: each acceptance is backed by a distinct,   *)
+(* fresh genuine commit of the migrated data.                              *)
+query s: bitstring; inj-event(SMN_accept(s)) ==> inj-event(TMN_commit(s)).
+
+(* (Q3) SECRECY of the migrated state against the host OS.                *)
+query attacker(state).
+
+(* --------------------------------------------------------------------- *)
+(*  Source Migration Node (SMN)                                          *)
+(* --------------------------------------------------------------------- *)
+let SMN =
+    (* authenticated ECDH: sign our ephemeral, verify the peer's *)
+    new x: exponent;
+    out(net, (exp(g,x), sign(g2b(exp(g,x)), skSMN)));
+    in(net, (gy: G, sigy: bitstring));
+    if checksign(sigy, spk(skTMN)) = g2b(gy) then
+    let k = kdf(exp(gy, x)) in
+
+    (* fresh PoX nonce *)
+    new no: nonce;
+    out(net, n2b(no));
+
+    (* seal + mask (encrypt + HMAC) the volatile state, then send *)
+    event SMN_send(state);
+    out(net, (senc(state, k), hmac(state, k)));
+
+    (* await the PoX puzzle from the TMN *)
+    in(net, puzzle: bitstring);
+
+    (* Recompute the expected puzzle from the local REFERENCE measurement.  *)
+    (* The measurement binds (AUTHENTIC BINARY, VALID TRACE, graph): intro-  *)
+    (* spection fixes the authentic binary measurement and the reference     *)
+    (* control-flow is the valid reinitialisation trace `goodtrace`.         *)
+    let measRef = h((binMeas, goodtrace, graph)) in
+    if puzzle = hmac((measRef, n2b(no)), Secret) then
+        (* proof verified => an authentic binary ran the valid trace, hence *)
+        (* (by the trusted coupling) genuinely restored the state           *)
+        event SMN_accept(state).
+
+(* --------------------------------------------------------------------- *)
+(*  Target Migration Node (TMN)                                          *)
+(* --------------------------------------------------------------------- *)
+let TMN =
+    (* authenticated ECDH: verify the peer's ephemeral, sign ours *)
+    new y: exponent;
+    in(net, (gx: G, sigx: bitstring));
+    if checksign(sigx, spk(skSMN)) = g2b(gx) then
+    out(net, (exp(g,y), sign(g2b(exp(g,y)), skTMN)));
+    let k = kdf(exp(gx, y)) in
+
+    (* receive nonce and the masked state from the (untrusted) network *)
+    in(net, nb: bitstring);
+    in(net, (c: bitstring, tag: bitstring));
+
+    (* decrypt + verify transfer integrity (HMAC) before ingestion *)
+    let v = sdec(c, k) in
+    if tag = hmac(v, k) then
+    (
+        (* The host OS controls scheduling/I/O, so we give the adversary ALL *)
+        (* outcomes and require the property to hold regardless. Because the  *)
+        (* introspected binary is AUTHENTIC, its data-flow semantics are      *)
+        (* trusted: the VALID trace is coupled to genuine state loading.      *)
+
+        (* (a) GENUINE: authentic binary decrypts v, commits it to memory,   *)
+        (*     and (by the coupling) emits the VALID trace `goodtrace`. The   *)
+        (*     measurement binds (binMeas, goodtrace, graph).                 *)
+        ( event TMN_commit(v);
+          out(net, hmac((h((binMeas, goodtrace, graph)), nb), Secret)) )
+      |
+        (* (b) STATE-SKIPPING via I/O STARVATION: the SAME authentic binary  *)
+        (*     is denied its sealed-state read, so it takes the error-        *)
+        (*     handling path and commits defaults. An authentic binary       *)
+        (*     CANNOT emit the valid trace here -- it necessarily emits the   *)
+        (*     DIVERGENT `errtrace`. The puzzle binds errtrace, so it cannot  *)
+        (*     match the SMN reference (goodtrace).                           *)
+        ( event TMN_commit(defaultval);
+          out(net, hmac((h((binMeas, errtrace, graph)), nb), Secret)) )
+      |
+        (* (c) BINARY MUTATION: the adversary swaps in a mutated binary that  *)
+        (*     emits the valid trace while discarding v and committing        *)
+        (*     defaults. In-memory introspection measures binMeasMut != bin-  *)
+        (*     Meas, so the puzzle binds the wrong binary and cannot match.   *)
+        ( event TMN_commit(defaultval);
+          out(net, hmac((h((binMeasMut, goodtrace, graph)), nb), Secret)) )
+    ).
+
+(* --------------------------------------------------------------------- *)
+(*  Top-level: unboundedly many concurrent migration sessions            *)
+(* --------------------------------------------------------------------- *)
+process
+    (* publish the certified public keys (enrolment), then run sessions *)
+    out(net, spk(skSMN));
+    out(net, spk(skTMN));
+    ( !SMN | !TMN )

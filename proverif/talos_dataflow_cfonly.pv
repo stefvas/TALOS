@@ -1,0 +1,103 @@
+(* ===================================================================== *)
+(*  TALOS: control-flow-ONLY ablation (NEGATIVE control).                  *)
+(*  ProVerif model (applied pi-calculus).                                  *)
+(*                                                                         *)
+(*  Introspection is DISABLED: the PoX measurement binds ONLY the syscall  *)
+(*  TRACE (and graph), dropping the authentic-binary term of the main      *)
+(*  model. With no binary-authenticity check the adversary can run a       *)
+(*  mutated binary that emits the VALID trace while committing defaults,    *)
+(*  so both branches produce the IDENTICAL puzzle and data-flow integrity  *)
+(*  is VIOLATED. Expected result: Q1 is FALSE.                             *)
+(* ===================================================================== *)
+
+free net: channel.
+
+type key.
+type nonce.
+type G.
+type exponent.
+
+fun h(bitstring): bitstring.
+fun hmac(bitstring, key): bitstring.
+fun senc(bitstring, key): bitstring.
+reduc forall m: bitstring, k: key; sdec(senc(m,k),k) = m.
+
+const g: G [data].
+fun exp(G, exponent): G.
+equation forall x: exponent, y: exponent; exp(exp(g,x),y) = exp(exp(g,y),x).
+fun kdf(G): key.
+
+type sskey.
+type spkey.
+fun spk(sskey): spkey.
+fun sign(bitstring, sskey): bitstring.
+reduc forall m: bitstring, sk: sskey; checksign(sign(m,sk), spk(sk)) = m.
+
+fun n2b(nonce): bitstring [data].
+fun g2b(G): bitstring [data].
+
+free graph: bitstring.
+free goodtrace: bitstring.
+free Secret: key [private].
+free skSMN: sskey [private].
+free skTMN: sskey [private].
+free state: bitstring [private].
+free defaultval: bitstring.
+
+event SMN_send(bitstring).
+event TMN_commit(bitstring).
+event SMN_accept(bitstring).
+
+(* Same data-flow integrity query as the main model. Expected: FALSE here. *)
+query s: bitstring; event(SMN_accept(s)) ==> event(TMN_commit(s)).
+
+let SMN =
+    new x: exponent;
+    out(net, (exp(g,x), sign(g2b(exp(g,x)), skSMN)));
+    in(net, (gy: G, sigy: bitstring));
+    if checksign(sigy, spk(skTMN)) = g2b(gy) then
+    let k = kdf(exp(gy, x)) in
+
+    new no: nonce;
+    out(net, n2b(no));
+
+    event SMN_send(state);
+    out(net, (senc(state, k), hmac(state, k)));
+
+    in(net, puzzle: bitstring);
+
+    (* ABLATION: reference measurement binds ONLY (goodtrace, graph) -- *)
+    (* there is no authentic-binary term, i.e. no memory introspection. *)
+    let measRef = h((goodtrace, graph)) in
+    if puzzle = hmac((measRef, n2b(no)), Secret) then
+        event SMN_accept(state).
+
+let TMN =
+    new y: exponent;
+    in(net, (gx: G, sigx: bitstring));
+    if checksign(sigx, spk(skSMN)) = g2b(gx) then
+    out(net, (exp(g,y), sign(g2b(exp(g,y)), skTMN)));
+    let k = kdf(exp(gx, y)) in
+
+    in(net, nb: bitstring);
+    in(net, (c: bitstring, tag: bitstring));
+
+    let v = sdec(c, k) in
+    if tag = hmac(v, k) then
+    (
+        (* (a) genuine commit *)
+        ( event TMN_commit(v);
+          out(net, hmac((h((goodtrace, graph)), nb), Secret)) )
+      |
+        (* (b) state-skipping: a mutated binary emits the IDENTICAL valid   *)
+        (*     trace yet commits defaults. Without the binary-authenticity   *)
+        (*     term the puzzle is IDENTICAL to (a), so the SMN cannot tell    *)
+        (*     them apart -> data-flow integrity query is violated.          *)
+        ( event TMN_commit(defaultval);
+          out(net, hmac((h((goodtrace, graph)), nb), Secret)) )
+    ).
+
+process
+    out(net, spk(skSMN));
+    out(net, spk(skTMN));
+    ( !SMN | !TMN )
